@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish release assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build backend binaries
+        run: |
+          mkdir -p dist/bin dist/etc
+          build() { go build -trimpath -ldflags="-s -w" -o "dist/bin/$1" "$2"; }
+          build usercenter-rpc     ./app/usercenter/cmd/rpc
+          build usercenter-api     ./app/usercenter/cmd/api
+          build travel-rpc         ./app/travel/cmd/rpc
+          build travel-api         ./app/travel/cmd/api
+          build payment-rpc        ./app/payment/cmd/rpc
+          build payment-api        ./app/payment/cmd/api
+          build order-rpc          ./app/order/cmd/rpc
+          build order-api          ./app/order/cmd/api
+          build order-mq           ./app/order/cmd/mq
+          build mqueue-scheduler   ./app/mqueue/cmd/scheduler
+          build mqueue-job         ./app/mqueue/cmd/job
+          cp app/usercenter/cmd/rpc/etc/usercenter.yaml  dist/etc/usercenter-rpc.yaml
+          cp app/usercenter/cmd/api/etc/usercenter.yaml  dist/etc/usercenter-api.yaml
+          cp app/travel/cmd/rpc/etc/travel.yaml          dist/etc/travel-rpc.yaml
+          cp app/travel/cmd/api/etc/travel.yaml          dist/etc/travel-api.yaml
+          cp app/payment/cmd/rpc/etc/payment.yaml        dist/etc/payment-rpc.yaml
+          cp app/payment/cmd/api/etc/payment.yaml        dist/etc/payment-api.yaml
+          cp app/order/cmd/rpc/etc/order.yaml            dist/etc/order-rpc.yaml
+          cp app/order/cmd/api/etc/order.yaml            dist/etc/order-api.yaml
+          cp app/order/cmd/mq/etc/order.yaml             dist/etc/order-mq.yaml
+          cp app/mqueue/cmd/scheduler/etc/mqueue.yaml    dist/etc/mqueue-scheduler.yaml
+          cp app/mqueue/cmd/job/etc/mqueue.yaml          dist/etc/mqueue-job.yaml
+          tar -czf looklook-backend-linux-amd64.tar.gz -C dist bin etc
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          cd dist && tar -czf ../../looklook-web-dist.tar.gz .
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            looklook-backend-linux-amd64.tar.gz
+            looklook-web-dist.tar.gz
