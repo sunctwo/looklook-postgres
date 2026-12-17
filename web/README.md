@@ -20,6 +20,8 @@ go-zero 后端的学习型前端，演示完整前后端链路：**注册/登录
 # 官方 npm 源（本机默认腾讯镜像被禁）
 npm install --registry=https://registry.npmjs.org
 npm run dev        # http://localhost:5173
+npm run lint       # ESLint 9 flat config
+npm run build      # tsc -b && vite build
 ```
 
 Vite 把 `/api` 代理到 `http://127.0.0.1:1004`，并 rewrite 去掉 `/api` 前缀：
@@ -38,6 +40,15 @@ looklook 统一响应体是 `{ code, msg, data }`，**成功码为 200**（不�
 | 注册 | `POST /usercenter/v1/user/register` | 否 |
 | 登录 | `POST /usercenter/v1/user/login` | 否 |
 | 用户信息 | `POST /usercenter/v1/user/detail` | JWT（Bearer） |
+
+## CI（GitHub Actions）
+
+仓库根目录 `.github/workflows/ci.yml`，push / PR 到 main 时触发，两个 job 并行：
+
+| job | 步骤 |
+|---|---|
+| Backend · lint + build | `go vet ./...` → `go build ./...` |
+| Frontend · lint + build | `npm ci` → `npm run lint`（eslint）→ `npm run build`（tsc + vite） |
 
 ## 实测验证结论（2026-12-17）
 
