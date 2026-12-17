@@ -1,0 +1,223 @@
+# 一条命令拉起整套 looklook：基础设施(pg/redis/kafka) + 后端 11 个服务 + 前端 nginx
+# 用法：
+#   docker compose -f docker-compose.prod.yml up -d
+# 前端入口：http://localhost:8888
+#
+# 镜像来自 GHCR（GitHub Actions 构建推送）：
+#   ghcr.io/sunctwo/looklook-backend:latest  含 11 个服务二进制 + 容器版配置
+#   ghcr.io/sunctwo/looklook-web:latest      前端静态资源 + nginx 反向代理
+# 可用环境变量覆盖镜像，例如本地构建测试：
+#   BACKEND_IMAGE=looklook-backend:test WEB_IMAGE=looklook-web:test docker compose -f docker-compose.prod.yml up -d
+
+name: looklook
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:-ghcr.io/sunctwo/looklook-backend:latest}
+  restart: unless-stopped
+  networks:
+    - looklook_net
+
+services:
+  # ==================== 基础设施 ====================
+  pg:
+    image: postgres:16-alpine
+    container_name: looklook-pg
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: PXDN93VRKUm8TeE7
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      # 首次启动自动建 4 个业务库并建表
+      - ./deploy/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - looklook_net
+
+  redis:
+    image: redis:6.2.5-alpine
+    container_name: looklook-redis
+    command: redis-server --requirepass G62m50oigInC30sf --appendonly yes
+    environment:
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "G62m50oigInC30sf", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - looklook_net
+
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: looklook-kafka
+    environment:
+      TZ: Asia/Shanghai
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - looklook_net
+
+  # ==================== 后端 · rpc 服务 ====================
+  usercenter-rpc:
+    <<: *backend
+    container_name: looklook-usercenter-rpc
+    command: ["/app/bin/usercenter-rpc", "-f", "/app/etc/usercenter-rpc.yaml"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  travel-rpc:
+    <<: *backend
+    container_name: looklook-travel-rpc
+    command: ["/app/bin/travel-rpc", "-f", "/app/etc/travel-rpc.yaml"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  payment-rpc:
+    <<: *backend
+    container_name: looklook-payment-rpc
+    command: ["/app/bin/payment-rpc", "-f", "/app/etc/payment-rpc.yaml"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+  order-rpc:
+    <<: *backend
+    container_name: looklook-order-rpc
+    command: ["/app/bin/order-rpc", "-f", "/app/etc/order-rpc.yaml"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  # ==================== 后端 · api 服务 ====================
+  usercenter-api:
+    <<: *backend
+    container_name: looklook-usercenter-api
+    command: ["/app/bin/usercenter-api", "-f", "/app/etc/usercenter-api.yaml"]
+    depends_on:
+      - usercenter-rpc
+
+  travel-api:
+    <<: *backend
+    container_name: looklook-travel-api
+    command: ["/app/bin/travel-api", "-f", "/app/etc/travel-api.yaml"]
+    depends_on:
+      pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      travel-rpc:
+        condition: service_started
+      usercenter-rpc:
+        condition: service_started
+
+  payment-api:
+    <<: *backend
+    container_name: looklook-payment-api
+    command: ["/app/bin/payment-api", "-f", "/app/etc/payment-api.yaml"]
+    depends_on:
+      - payment-rpc
+      - order-rpc
+      - usercenter-rpc
+
+  order-api:
+    <<: *backend
+    container_name: looklook-order-api
+    command: ["/app/bin/order-api", "-f", "/app/etc/order-api.yaml"]
+    depends_on:
+      - order-rpc
+      - payment-rpc
+      - travel-rpc
+
+  # ==================== 后端 · 异步任务 ====================
+  order-mq:
+    <<: *backend
+    container_name: looklook-order-mq
+    command: ["/app/bin/order-mq", "-f", "/app/etc/order-mq.yaml"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      order-rpc:
+        condition: service_started
+      usercenter-rpc:
+        condition: service_started
+
+  mqueue-scheduler:
+    <<: *backend
+    container_name: looklook-mqueue-scheduler
+    command: ["/app/bin/mqueue-scheduler", "-f", "/app/etc/mqueue-scheduler.yaml"]
+    depends_on:
+      redis:
+        condition: service_started
+
+  mqueue-job:
+    <<: *backend
+    container_name: looklook-mqueue-job
+    command: ["/app/bin/mqueue-job", "-f", "/app/etc/mqueue-job.yaml"]
+    depends_on:
+      redis:
+        condition: service_started
+      order-rpc:
+        condition: service_started
+      usercenter-rpc:
+        condition: service_started
+
+  # ==================== 前端（静态资源 + /api 反代） ====================
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/sunctwo/looklook-web:latest}
+    container_name: looklook-web
+    ports:
+      - "8888:80"
+    depends_on:
+      - usercenter-api
+      - order-api
+      - payment-api
+      - travel-api
+    restart: unless-stopped
+    networks:
+      - looklook_net
+
+volumes:
+  pg_data:
+
+networks:
+  looklook_net:
+    driver: bridge
