@@ -60,7 +60,7 @@ curl http://localhost:8888/...
 
 ## 测试文档
 
-所有测试方法、测试数据与实测结果都沉淀在 `doc/testing/`，并同步到独立测试仓库 [sunctwo/looklook-postgres-testing](https://github.com/sunctwo/looklook-postgres-testing)：
+所有测试方法、测试数据与实测结果都沉淀在 `doc/testing/`，并同步到独立测试仓库（私有）[sunctwo/looklook-postgres-testing](https://github.com/sunctwo/looklook-postgres-testing)：
 
 - [测试方法文档](doc/testing/测试方法.md)：测试环境拓扑、L0–L6 分层用例（TM-01 ~ TM-28）、复测命令
 - [测试数据文档](doc/testing/测试数据.md)：测试账号、请求/响应样本、环境凭据与端口、CI/制品运行记录、异常记录
